@@ -85,9 +85,12 @@ local function EvaluateResurrectionState(wilson, cause)
             source_name = "海豚救援"
         elseif wilson.components.inventory ~= nil then
             local body_item = wilson.components.inventory:GetEquippedItem(EQUIPSLOTS.BODY)
+            local neck_item = EQUIPSLOTS.NECK ~= nil and wilson.components.inventory:GetEquippedItem(EQUIPSLOTS.NECK) or nil
             if body_item ~= nil and body_item.prefab == "armor_lifejacket" then
                 source_name = "救生衣冲滩"
-            elseif body_item ~= nil and body_item.prefab == "amulet" then
+            elseif (body_item ~= nil and body_item.prefab == "amulet")
+                or (neck_item ~= nil and neck_item.prefab == "amulet")
+            then
                 source_name = "生命护符"
             end
         end
@@ -95,7 +98,10 @@ local function EvaluateResurrectionState(wilson, cause)
         local identified = false
         if wilson.components.inventory ~= nil then
             local body_item = wilson.components.inventory:GetEquippedItem(EQUIPSLOTS.BODY)
-            if body_item ~= nil and body_item.prefab == "amulet" then
+            local neck_item = EQUIPSLOTS.NECK ~= nil and wilson.components.inventory:GetEquippedItem(EQUIPSLOTS.NECK) or nil
+            if (body_item ~= nil and body_item.prefab == "amulet")
+                or (neck_item ~= nil and neck_item.prefab == "amulet")
+            then
                 source_name = "生命护符"
                 identified = true
             end
