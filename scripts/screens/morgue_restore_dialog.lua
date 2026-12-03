@@ -105,7 +105,9 @@ local MorgueRestoreDialog = Class(Screen, function(self, archive_entry, on_resto
     self.title:SetHAlign(ANCHOR_MIDDLE)
 
     local char_cn = GetCharacterDisplayName(self.entry.character)
-    local mode_cn = MODE_CN[self.entry.checkpoint_mode or "survival"] or tostring(self.entry.checkpoint_mode or "生存")
+    local mode_cn = self.entry.checkpoint_mode_label
+        or MODE_CN[self.entry.checkpoint_mode or "survival"]
+        or tostring(self.entry.checkpoint_mode or "生存")
     self.summary = self.proot:AddChild(Text(UIFONT, 20))
     self.summary:SetString(string.format(
         "角色：%s   ·   存活：%s 天   ·   模式：%s",

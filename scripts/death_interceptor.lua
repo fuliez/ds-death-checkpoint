@@ -232,6 +232,14 @@ local function HandleInterceptedDeath(wilson, data, orig_ondeath_fn)
     local res_state = EvaluateResurrectionState(wilson, cause)
     local slot = (SaveGameIndex and SaveGameIndex:GetCurrentSaveSlot()) or 1
     local cur_mode = (SaveGameIndex and SaveGameIndex:GetCurrentMode(slot)) or "survival"
+    local cur_cave_level = nil
+    if cur_mode == "cave" then
+        local w = GetWorld()
+        cur_cave_level = (w and w.topology and w.topology.level_number)
+            or (SaveGameIndex and SaveGameIndex.GetCurrentCaveLevel and SaveGameIndex:GetCurrentCaveLevel(slot))
+            or 1
+    end
+    local cur_mode_cn = CheckpointManager.FormatModeLabel(cur_mode, cur_cave_level)
     local cur_day = (GetClock() and (GetClock().numcycles or 0) + 1) or 1
     local days_survived = (GetClock() and GetClock().numcycles) or 0
     local cause_cn = GetCauseDisplayName(wilson, cause)
@@ -270,7 +278,7 @@ local function HandleInterceptedDeath(wilson, data, orig_ondeath_fn)
                 days_survived = days_survived,
                 cause_cn = cause_cn,
                 cur_mode = cur_mode,
-                mode_cn = MODE_CN_NAMES[cur_mode] or cur_mode,
+                mode_cn = cur_mode_cn,
                 is_adventure = (cur_mode == "adventure"),
                 checkpoint_info = cp_info,
                 res_state = res_state,

@@ -43,10 +43,12 @@ AddGamePostInit(function()
     CheckpointManager.InstallHooks()
 end)
 
--- 2. 在进入世界后拦截角色死亡回调，弹出抉择窗口
+-- 2. 在进入世界后：触发跨世界落地结算 + 拦截角色死亡回调弹出抉择窗口
 AddSimPostInit(function(wilson)
     CheckpointManager._hooks_installed = false
     CheckpointManager.InstallHooks()
+
+    CheckpointManager.ScheduleTransitionSettlement(wilson)
 
     DeathInterceptor.AttachToPlayer(wilson, {
         popup_delay = POPUP_DELAY,

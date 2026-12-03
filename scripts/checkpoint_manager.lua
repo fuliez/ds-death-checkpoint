@@ -22,6 +22,60 @@ CheckpointManager._hooks_installed = false
 CheckpointManager._morgue_index_cache = nil
 CheckpointManager._pending_morgue_archive_id = nil
 CheckpointManager._suppress_save_hook = false
+CheckpointManager._save_in_progress = false
+
+local MODE_CN_LABELS = {
+    survival = "地表世界",
+    cave = "洞穴/远古",
+    shipwrecked = "海难世界",
+    volcano = "火山内部",
+    porkland = "哈姆雷特",
+    adventure = "冒险模式",
+}
+
+local function FormatModeLabel(mode, cave_level)
+    if mode == "cave" then
+        local lvl = tonumber(cave_level) or 1
+        if lvl == 1 then
+            return "洞穴一层"
+        elseif lvl == 2 then
+            return "洞穴二层"
+        else
+            return "洞穴第 " .. tostring(lvl) .. " 层"
+        end
+    end
+    return MODE_CN_LABELS[mode] or tostring(mode or "未知世界")
+end
+
+-- 判断槽位是否处于「尚未完成落盘结算的跨世界中转态」
+-- 正常 SaveCurrent() 落盘后会清空 direction、followers 与 modes[mode].playerdata；
+-- 若任一跨世界中转字段仍存在，说明目标世界文件尚未与 saveindex 同步落盘。
+local function IsUnsettledTransitionSlot(slot_data)
+    if type(slot_data) ~= "table" then
+        return false
+    end
+    local mode = slot_data.current_mode
+    if type(mode) ~= "string" or mode == "" or mode == "empty" then
+        return false
+    end
+    if slot_data.direction ~= nil then
+        return true
+    end
+    if type(slot_data.modes) == "table" and type(slot_data.modes[mode]) == "table" then
+        if slot_data.modes[mode].playerdata ~= nil then
+            return true
+        end
+    end
+    if slot_data.followers ~= nil
+        or slot_data.clock_data ~= nil
+        or slot_data.seasondata ~= nil
+        or slot_data.volcanodata ~= nil
+        or slot_data.hounded_data ~= nil
+    then
+        return true
+    end
+    return false
+end
 
 local function IsValidSlotFilename(name)
     return type(name) == "string" and name ~= "" and string.sub(name, 1, 7) ~= "latest_"
@@ -60,7 +114,7 @@ local function RemapGuidMapKeys(tbl, target_slot)
     return out
 end
 
--- 从槽位表提取展示用的当前模式与存活天数
+-- 从槽位表提取展示用的当前模式、洞穴层级与存活天数
 local function ExtractSlotSummary(slot_data)
     if type(slot_data) ~= "table" then
         return nil
@@ -71,11 +125,35 @@ local function ExtractSlotSummary(slot_data)
     end
     local day = 1
     local world = 1
-    if type(slot_data.modes) == "table" and type(slot_data.modes[mode]) == "table" then
-        day = slot_data.modes[mode].day or 1
-        world = slot_data.modes[mode].world or 1
+    local cave_level = nil
+    local mdata = type(slot_data.modes) == "table" and slot_data.modes[mode] or nil
+    if type(mdata) == "table" then
+        day = mdata.day or 1
+        world = mdata.world or 1
+        if mode == "cave" then
+            local cur_cave = mdata.current_cave or 1
+            if type(mdata.current_level) == "table" and tonumber(mdata.current_level[cur_cave]) ~= nil then
+                cave_level = tonumber(mdata.current_level[cur_cave])
+            elseif type(mdata.file) == "string" then
+                local _, parsed_lvl = string.match(mdata.file, "^cave_(%d+)_(%d+)_")
+                cave_level = tonumber(parsed_lvl) or tonumber(world) or 1
+            else
+                cave_level = tonumber(world) or 1
+            end
+        end
+        -- 若处于未结算的跨世界 playerdata 态（例如旧档尚未追赶 mdata.day），优先按 playerdata.age 校正天数显示
+        if type(mdata.playerdata) == "table"
+            and type(mdata.playerdata.age) == "table"
+            and type(mdata.playerdata.age.age) == "number"
+        then
+            local day_len = (rawget(_G, "TUNING") and TUNING.TOTAL_DAY_TIME) or 480
+            local age_day = math.floor(mdata.playerdata.age.age / day_len) + 1
+            if age_day > day then
+                day = age_day
+            end
+        end
     end
-    -- 若当前处于洞穴或火山，尝试同时读取主世界天数以便展示更直观
+    -- 若当前处于洞穴或火山且天数尚未写入，尝试参考主世界天数以便展示更直观
     if day <= 1 and type(slot_data.modes) == "table" then
         if mode == "cave" and type(slot_data.modes.survival) == "table" and (slot_data.modes.survival.day or 0) > day then
             day = slot_data.modes.survival.day
@@ -85,6 +163,8 @@ local function ExtractSlotSummary(slot_data)
     end
     return {
         mode = mode,
+        cave_level = cave_level,
+        mode_label = FormatModeLabel(mode, cave_level),
         day = day,
         world = world,
         character = slot_data.character or "wilson",
@@ -425,6 +505,13 @@ function CheckpointManager.RotateCurrentToRollingPrev(slot_num, cb)
             return
         end
 
+        -- 安全门禁：绝不将未结算的跨世界中转态（例如原版已消费 followers/clock_data 但目标世界未落盘）
+        -- 写入前一次轮转备份，防止残缺快照污染并覆盖原有的健康历史档
+        if IsUnsettledTransitionSlot(disk_slot) then
+            if cb then cb() end
+            return
+        end
+
         local candidates = CollectCandidateSlotFiles(disk_slot, slot_num)
         FilterExistingFiles(candidates, function(existing_files)
             if #existing_files == 0 then
@@ -686,6 +773,7 @@ function CheckpointManager.ArchiveSlotForMorgue(slot_num, death_meta, cb)
                             location = (death_meta and death_meta.location) or "unknown",
                             checkpoint_day = cur_summary.day or 1,
                             checkpoint_mode = cur_summary.mode,
+                            checkpoint_mode_label = cur_summary.mode_label,
                             dlc = cur_summary.dlc,
                             cur_slot_data = disk_slot,
                             cur_orig_files = existing_cur_files,
@@ -693,6 +781,7 @@ function CheckpointManager.ArchiveSlotForMorgue(slot_num, death_meta, cb)
                             has_prev = (prev_slot_data ~= nil and prev_file_map ~= nil),
                             prev_day = prev_summary and prev_summary.day or nil,
                             prev_mode = prev_summary and prev_summary.mode or nil,
+                            prev_mode_label = prev_summary and prev_summary.mode_label or nil,
                             prev_slot_data = prev_slot_data,
                             prev_orig_files = prev_orig_files,
                             prev_file_map = prev_file_map,
@@ -931,7 +1020,79 @@ function CheckpointManager.LaunchRestoredSlot(target_slot)
 end
 
 -- ============================================================================
--- 3. 原型级 Hook 安装（SaveIndex 与 PlayerDeaths）
+-- 3. 跨世界落地自动落盘结算（修复原版进出洞穴/远古/火山/跨DLC后切斯特丢物与时钟错位）
+-- ============================================================================
+
+function CheckpointManager.ScheduleTransitionSettlement(wilson)
+    if wilson == nil or SaveGameIndex == nil or SaveGameIndex.data == nil or SaveGameIndex.data.slots == nil then
+        return
+    end
+    local slot = SaveGameIndex:GetCurrentSaveSlot()
+    local slot_data = slot ~= nil and SaveGameIndex.data.slots[slot] or nil
+    if not IsUnsettledTransitionSlot(slot_data) then
+        return
+    end
+    if wilson._dc_settlement_scheduled then
+        return
+    end
+    wilson._dc_settlement_scheduled = true
+
+    local function runSettlementSave()
+        if not wilson:IsValid() then
+            return
+        end
+        if wilson.components ~= nil and wilson.components.health ~= nil and wilson.components.health:IsDead() then
+            return
+        end
+        if wilson._dc_death_handling or CheckpointManager._save_in_progress then
+            return
+        end
+        -- 若期间已通过手动或自动保存完成落盘，则无需重复写入
+        local cur_slot = SaveGameIndex:GetCurrentSaveSlot()
+        local cur_slot_data = cur_slot ~= nil and SaveGameIndex.data and SaveGameIndex.data.slots and SaveGameIndex.data.slots[cur_slot] or nil
+        if not IsUnsettledTransitionSlot(cur_slot_data) then
+            return
+        end
+
+        -- 直接保存当前新世界并刷新干净的 saveindex，跳过轮转备份以保留 dc_prev_* 中的上一世界健康档
+        CheckpointManager._suppress_save_hook = true
+        CheckpointManager._save_in_progress = true
+        local ok, err = pcall(function()
+            SaveGameIndex:SaveCurrent(function()
+                CheckpointManager._suppress_save_hook = false
+                CheckpointManager._save_in_progress = false
+            end)
+        end)
+        if not ok then
+            CheckpointManager._suppress_save_hook = false
+            CheckpointManager._save_in_progress = false
+            print("[death_checkpoint] Arrival settlement SaveCurrent failed: " .. tostring(err))
+        end
+    end
+
+    local settings = rawget(_G, "Settings")
+    local is_file_load_resurrect = (type(settings) == "table" and settings.playeranim == "file_load")
+        or (wilson.components ~= nil and wilson.components.health ~= nil and wilson.components.health:GetPercent() <= 0)
+
+    local settle_delay = (rawget(_G, "FRAMES") or (1 / 30)) * 2
+    if is_file_load_resurrect then
+        -- 跨世界复活落地：待复活完成（"resurrect" 事件触发）后再落盘结算
+        local settled_after_res = false
+        wilson:ListenForEvent("resurrect", function()
+            if settled_after_res then
+                return
+            end
+            settled_after_res = true
+            wilson:DoTaskInTime(settle_delay, runSettlementSave)
+        end)
+    else
+        -- 常规跨世界传送：取消暂停后的第 2 帧落盘（全部 DoTaskInTime(0) 初始化已执行、切斯特与时钟追赶已就绪、人物处于进洞无敌帧）
+        wilson:DoTaskInTime(settle_delay, runSettlementSave)
+    end
+end
+
+-- ============================================================================
+-- 4. 原型级 Hook 安装（SaveIndex 与 PlayerDeaths）
 -- ============================================================================
 
 function CheckpointManager.InstallHooks(cfg)
@@ -946,10 +1107,33 @@ function CheckpointManager.InstallHooks(cfg)
     end
     CheckpointManager._hooks_installed = true
 
-    -- 1) 原型 Hook SaveIndex：轮转备份上一份存档 + 新开档/手动删档清理旧轮转文件
+    -- 1) 原型 Hook SaveIndex：加载期中转包写保护 + 轮转备份上一份存档 + 新开档/手动删档清理旧轮转文件
     local SaveIndexClass = rawget(_G, "SaveIndex")
     if SaveIndexClass ~= nil and not SaveIndexClass._dc_hooked then
         SaveIndexClass._dc_hooked = true
+
+        local old_Save = SaveIndexClass.Save
+        if old_Save ~= nil then
+            SaveIndexClass.Save = function(self, callback, indexname, isbackup)
+                -- 跨世界 PopulateWorld 期间原版 LoadSavedSeasonData/VolcanoData/HoundedData 与 ClearCurrentResurrectors
+                -- 会在新世界文件落盘前提前覆写磁盘 saveindex，导致 followers（切斯特等随从）与 clock_data 被抹空。
+                -- 在 POPULATING 期间暂缓磁盘写入（保留全部内存更新），交由落地结算 SaveCurrent 统一原子落盘。
+                if rawget(_G, "POPULATING") == true
+                    and not isbackup
+                    and (indexname == nil or indexname == self:GetSaveIndexName())
+                then
+                    local slot = self.current_slot
+                    local slot_data = (slot ~= nil and self.data and self.data.slots) and self.data.slots[slot] or nil
+                    if IsUnsettledTransitionSlot(slot_data) then
+                        if callback ~= nil then
+                            callback()
+                        end
+                        return
+                    end
+                end
+                return old_Save(self, callback, indexname, isbackup)
+            end
+        end
 
         local old_SaveCurrent = SaveIndexClass.SaveCurrent
         SaveIndexClass.SaveCurrent = function(self, onsavedcb, direction, cave_num)
@@ -962,8 +1146,18 @@ function CheckpointManager.InstallHooks(cfg)
             end
 
             local slot = self.current_slot
+            CheckpointManager._save_in_progress = true
             CheckpointManager.RotateCurrentToRollingPrev(slot, function()
-                old_SaveCurrent(self, onsavedcb, direction, cave_num)
+                local ok, err = pcall(old_SaveCurrent, self, function(...)
+                    CheckpointManager._save_in_progress = false
+                    if onsavedcb ~= nil then
+                        onsavedcb(...)
+                    end
+                end, direction, cave_num)
+                if not ok then
+                    CheckpointManager._save_in_progress = false
+                    error(err)
+                end
             end)
         end
 
@@ -1006,6 +1200,8 @@ function CheckpointManager.InstallHooks(cfg)
     HookPlayerDeathsClass()
 end
 
+CheckpointManager.FormatModeLabel = FormatModeLabel
+CheckpointManager.IsUnsettledTransitionSlot = IsUnsettledTransitionSlot
 CheckpointManager.ExtractSlotSummary = ExtractSlotSummary
 CheckpointManager.RemapSlotFilename = RemapSlotFilename
 

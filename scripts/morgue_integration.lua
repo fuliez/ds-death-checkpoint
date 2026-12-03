@@ -315,9 +315,18 @@ function MorgueIntegration.EnhanceMorgueScreen(screen)
 
         local arch = row._dc_archive
         if arch ~= nil then
-            local mode_cn = MODE_CN[arch.checkpoint_mode or "survival"] or tostring(arch.checkpoint_mode or "生存")
+            local mode_cn = arch.checkpoint_mode_label
+                or MODE_CN[arch.checkpoint_mode or "survival"]
+                or tostring(arch.checkpoint_mode or "生存")
+            local prev_mode_cn = arch.prev_mode_label
+                or (arch.prev_mode and MODE_CN[arch.prev_mode])
+                or nil
             local extra_prev = arch.has_prev
-                and string.format("\n防死档前次备份：第 %d 天", arch.prev_day or 1)
+                and string.format(
+                    "\n防死档前次备份：%s第 %d 天",
+                    prev_mode_cn and (prev_mode_cn .. " · ") or "",
+                    arch.prev_day or 1
+                )
                 or ""
             self._dc_detail_body:SetString(string.format(
                 "死因：%s\n所在世界：%s\n死亡前存档点：第 %d 天%s\n\n点击下方按钮可恢复至任意槽位！",

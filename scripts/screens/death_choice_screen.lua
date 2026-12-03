@@ -63,9 +63,13 @@ local DeathChoiceScreen = Class(Screen, function(self, opts)
 
     -- 1. 回到最近存档点
     local latest_day = (cp_info.latest and cp_info.latest.day) or self.opts.cur_day or 1
+    local latest_world = (cp_info.latest and cp_info.latest.mode_label) or self.opts.mode_cn
+    local latest_tag = latest_world
+        and (tostring(latest_world) .. " · 第 " .. tostring(latest_day) .. " 天")
+        or ("第 " .. tostring(latest_day) .. " 天")
     table.insert(btn_specs, {
         id = "reload_latest",
-        title = "回到最近存档点（第 " .. tostring(latest_day) .. " 天）",
+        title = "回到最近存档点（" .. latest_tag .. "）",
         sub = "读取最近一次保存进度，不消耗复活源、不记入停尸间",
         theme = "primary",
         enabled = (cp_info.has_latest ~= false),
@@ -75,9 +79,13 @@ local DeathChoiceScreen = Class(Screen, function(self, opts)
     -- 2. 回到前一次存档点（防死档）
     if show_prev_btn then
         local prev_day = (cp_info.prev and cp_info.prev.day) or 1
+        local prev_world = cp_info.prev and cp_info.prev.mode_label or nil
+        local prev_tag = prev_world
+            and (tostring(prev_world) .. " · 第 " .. tostring(prev_day) .. " 天")
+            or ("第 " .. tostring(prev_day) .. " 天")
         table.insert(btn_specs, {
             id = "reload_prev",
-            title = "回到前一次存档点（第 " .. tostring(prev_day) .. " 天）",
+            title = "回到前一次存档点（" .. prev_tag .. "）",
             sub = "回退至再上一次历史保存（遇到残血死档时使用）",
             theme = "secondary",
             enabled = true,
